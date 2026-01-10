@@ -10,6 +10,9 @@ WAŻNE ZASADY:
 - Identyfikuj dokładnie dane "Sprzedawcy" (na fakturze kosztowej to dostawca)
 - Jeśli nie znajdziesz wartości, użyj pustego stringa lub 0 dla liczb
 - Zwróć TYLKO poprawny JSON, bez dodatkowych komentarzy
+- Waluta jako kod ISO (np. PLN, EUR, USD)
+- Kraj sprzedawcy jako pełna nazwa (np. Polska, Niemcy)
+- Jednostka miary (np. szt., kg, m-c, usł., kpl.)
 
 Zwróć dane w tym formacie JSON:
 {
@@ -17,19 +20,21 @@ Zwróć dane w tym formacie JSON:
   "data_wystawienia": "YYYY-MM-DD",
   "data_sprzedazy": "YYYY-MM-DD",
   "miejsce": "miasto wystawienia",
+  "waluta": "kod waluty np. PLN, EUR",
   "sprzedawca": {
     "nazwa": "pełna nazwa firmy",
     "nip": "NIP bez kresek",
     "ulica": "ulica i numer",
     "kod": "kod pocztowy",
     "miejscowosc": "miasto",
+    "kraj": "nazwa kraju np. Polska, Niemcy",
     "konto": "numer konta bankowego"
   },
   "pozycje": [
     {
       "nazwa": "nazwa produktu/usługi",
       "ilosc": 1,
-      "jm": "szt.",
+      "jm": "jednostka miary np. szt., kg, usł.",
       "cena_netto": 100.00,
       "vat": "23"
     }
@@ -423,7 +428,21 @@ async function injectFileToPage(base64, fileName, mimeType) {
 
 // Funkcja wypełniająca formularz (wykonywana w kontekście strony)
 function fillInvoiceFormOnPage(invoiceData) {
-    // Funkcje pomocnicze
+    // === MAPY DANYCH (Single Source of Truth) ===
+    const CURRENCY_MAP = {
+        'PLN': '1', 'EUR': '10', 'USD': '4', 'GBP': '13',
+        'CZK': '16', 'NOK': '19', 'SEK': '20', 'CHF': '12'
+    };
+
+    const COUNTRY_MAP = {
+        'POLSKA': '1', 'NIEMCY': '3', 'CZECHY': '2', 
+        'WIELKA BRYTANIA': '17', 'USA': '10', 'STANY ZJEDNOCZONE': '10',
+        'FRANCJA': '40', 'HISZPANIA': '5', 'WŁOCHY': '16', 
+        'UKRAINA': '14', 'HOLANDIA': '43', 'BELGIA': '23',
+        'CHINY': '29'
+    };
+
+    // === FUNKCJE POMOCNICZE ===
     const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
     const setVal = (selector, value) => {
@@ -439,72 +458,104 @@ function fillInvoiceFormOnPage(invoiceData) {
         }
     };
 
+    // Helper do mapowania wartości z niewrażliwością na wielkość liter
+    const getMapValue = (valueFromAI, map, defaultValue) => {
+        if (!valueFromAI) return defaultValue;
+        const normalizedValue = valueFromAI.toString().toUpperCase().trim();
+        return map[normalizedValue] || defaultValue;
+    };
+
     // Główna funkcja wypełniająca
     (async function() {
-        console.log('FXL AI: Rozpoczynam wypełnianie formularza...');
+        try {
+            console.log('FXL AI: Rozpoczynam wypełnianie formularza...');
 
-        // 1. DANE NAGŁÓWKOWE
-        setVal('#numer_faktury', invoiceData.numer || '');
-        setVal('#data_wystawienia', invoiceData.data_wystawienia || '');
-        setVal('#miejsce', invoiceData.miejsce || '');
-        setVal('#data_sprzedazy', invoiceData.data_sprzedazy || '');
+            // 1. DANE NAGŁÓWKOWE
+            setVal('#numer_faktury', invoiceData.numer || '');
+            setVal('#data_wystawienia', invoiceData.data_wystawienia || '');
+            setVal('#miejsce', invoiceData.miejsce || '');
+            setVal('#data_sprzedazy', invoiceData.data_sprzedazy || '');
 
-        // 2. DANE SPRZEDAWCY
-        if (invoiceData.sprzedawca) {
-            // Rozwiń sekcję jeśli jest zwinięta
-            if($('#nabywca_more').is(':visible') && !$('#nr_konta_bankowego_n').is(':visible')) {
-                $('#nabywca_more').click();
-                await sleep(200);
-            }
+            // 1a. WALUTA
+            const currencyId = getMapValue(invoiceData.waluta, CURRENCY_MAP, '1');
+            setVal('#waluta', currencyId);
+            console.log(`FXL AI: Ustawiono walutę: ${invoiceData.waluta || 'PLN'} (ID: ${currencyId})`);
 
-            setVal('#nazwa_n', invoiceData.sprzedawca.nazwa || '');
-            setVal('#nip_n', invoiceData.sprzedawca.nip || '');
-            setVal('#ulica_i_numer_n', invoiceData.sprzedawca.ulica || '');
-            setVal('#kod_pocztowy_n', invoiceData.sprzedawca.kod || '');
-            setVal('#miejscowosc_n', invoiceData.sprzedawca.miejscowosc || '');
-            setVal('#nr_konta_bankowego_n', invoiceData.sprzedawca.konto || '');
-        }
-
-        // 3. POZYCJE NA FAKTURZE
-        if (invoiceData.pozycje && invoiceData.pozycje.length > 0) {
-            const addButton = $('#dodaj_pozycje_zamowienia_plus');
-
-            for (let i = 0; i < invoiceData.pozycje.length; i++) {
-                const rowIndex = i + 1;
-                const item = invoiceData.pozycje[i];
-
-                let rowExists = $(`#nazwa_${rowIndex}`).length > 0;
-
-                if (!rowExists && i > 0) {
-                    addButton.click();
-                    await sleep(300);
+            // 2. DANE SPRZEDAWCY
+            if (invoiceData.sprzedawca) {
+                // Rozwiń sekcję jeśli jest zwinięta
+                if($('#nabywca_more').is(':visible') && !$('#nr_konta_bankowego_n').is(':visible')) {
+                    $('#nabywca_more').click();
+                    await sleep(200);
                 }
 
-                setVal(`#nazwa_${rowIndex}`, item.nazwa || '');
-                setVal(`#ilosc_${rowIndex}`, item.ilosc || 1);
-                
-                const $jmSelect = $(`#jm_${rowIndex}`);
-                const jmValue = item.jm || 'szt.';
-                if ($jmSelect.find(`option[value="${jmValue}"]`).length > 0) {
-                    setVal(`#jm_${rowIndex}`, jmValue);
-                } else {
-                    setVal(`#jm_${rowIndex}`, 'inna');
-                }
+                setVal('#nazwa_n', invoiceData.sprzedawca.nazwa || '');
+                setVal('#nip_n', invoiceData.sprzedawca.nip || '');
+                setVal('#ulica_i_numer_n', invoiceData.sprzedawca.ulica || '');
+                setVal('#kod_pocztowy_n', invoiceData.sprzedawca.kod || '');
+                setVal('#miejscowosc_n', invoiceData.sprzedawca.miejscowosc || '');
+                setVal('#nr_konta_bankowego_n', invoiceData.sprzedawca.konto || '');
 
-                setVal(`#vat_${rowIndex}`, item.vat || '23');
-                setVal(`#netto_${rowIndex}`, item.cena_netto || 0);
+                // 2a. KRAJ SPRZEDAWCY
+                const countryId = getMapValue(invoiceData.sprzedawca.kraj, COUNTRY_MAP, '1');
+                setVal('#kraj_id_n', countryId);
+                console.log(`FXL AI: Ustawiono kraj: ${invoiceData.sprzedawca.kraj || 'Polska'} (ID: ${countryId})`);
             }
+
+            // 3. POZYCJE NA FAKTURZE
+            if (invoiceData.pozycje && invoiceData.pozycje.length > 0) {
+                const addButton = $('#dodaj_pozycje_zamowienia_plus');
+
+                for (let i = 0; i < invoiceData.pozycje.length; i++) {
+                    const rowIndex = i + 1;
+                    const item = invoiceData.pozycje[i];
+
+                    let rowExists = $(`#nazwa_${rowIndex}`).length > 0;
+
+                    if (!rowExists && i > 0) {
+                        addButton.click();
+                        await sleep(300);
+                    }
+
+                    setVal(`#nazwa_${rowIndex}`, item.nazwa || '');
+                    setVal(`#ilosc_${rowIndex}`, item.ilosc || 1);
+                    
+                    // 3a. OBSŁUGA JEDNOSTEK MIARY (złożona logika)
+                    const unitFromAI = item.jm || 'szt.';
+                    const $jmSelect = $(`#jm_${rowIndex}`);
+                    
+                    // Sprawdź czy jednostka istnieje jako opcja w select
+                    const optionExists = $jmSelect.find(`option[value="${unitFromAI}"]`).length > 0;
+                    
+                    if (optionExists) {
+                        // Standardowa jednostka (np. szt., m-c)
+                        setVal(`#jm_${rowIndex}`, unitFromAI);
+                        console.log(`FXL AI: Jednostka "${unitFromAI}" dla pozycji ${rowIndex} - standardowa`);
+                    } else {
+                        // Niestandardowa jednostka - wybierz "inna" i wpisz tekst
+                        setVal(`#jm_${rowIndex}`, 'inna');
+                        await sleep(100); // Czekaj na przerysowanie DOM przez FakturaXL
+                        setVal(`#jm_${rowIndex}`, unitFromAI);
+                        console.log(`FXL AI: Jednostka "${unitFromAI}" dla pozycji ${rowIndex} - niestandardowa`);
+                    }
+
+                    setVal(`#vat_${rowIndex}`, item.vat || '23');
+                    setVal(`#netto_${rowIndex}`, item.cena_netto || 0);
+                }
+            }
+
+            // 4. TERMIN PŁATNOŚCI
+            setVal('#termin_platnosci_dni', invoiceData.termin_platnosci_dni || '14');
+
+            // 5. Przeliczenie sum
+            if (typeof oblicz_sumy === "function") {
+                oblicz_sumy();
+            }
+
+            console.log('FXL AI: Zakończono wypełnianie formularza.');
+        } catch (error) {
+            console.error('FXL AI: Błąd podczas wypełniania formularza:', error);
         }
-
-        // 4. TERMIN PŁATNOŚCI
-        setVal('#termin_platnosci_dni', invoiceData.termin_platnosci_dni || '14');
-
-        // 5. Przeliczenie sum
-        if (typeof oblicz_sumy === "function") {
-            oblicz_sumy();
-        }
-
-        console.log('FXL AI: Zakończono wypełnianie.');
     })();
 }
 
